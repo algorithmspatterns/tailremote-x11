@@ -12,10 +12,15 @@ set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
 
 find_package(PkgConfig REQUIRED)
+option(TAILREMOTE_X11 "Build the X11 (Xlib/XShm/XTest) backend instead of Wayland/Hyprland" OFF)
+if(TAILREMOTE_X11)
+  pkg_check_modules(X11LIBS REQUIRED IMPORTED_TARGET x11 xext xtst xrandr xfixes xdamage)
+else()
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+endif()
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
 
 set(TR_WL_GENERATED_HDRS "")
@@ -42,6 +47,7 @@ function(tr_add_wayland_protocol XML_PATH NAME)
   set(TR_WL_GENERATED_SRCS "${TR_WL_GENERATED_SRCS}" PARENT_SCOPE)
 endfunction()
 
+if(NOT TAILREMOTE_X11)
 tr_add_wayland_protocol("${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-screencopy-unstable-v1.xml" "wlr-screencopy-unstable-v1")
 tr_add_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml" "linux-dmabuf-unstable-v1")
 tr_add_wayland_protocol("${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml" "wlr-virtual-pointer-unstable-v1")
@@ -49,6 +55,7 @@ tr_add_wayland_protocol("${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-u
 tr_add_wayland_protocol("${CMAKE_CURRENT_SOURCE_DIR}/protocols/virtual-keyboard-unstable-v1.xml" "virtual-keyboard-unstable-v1")
 tr_add_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml" "idle-inhibit-unstable-v1")
 tr_add_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml" "xdg-shell")
+endif()
 
 set(TR_SHARED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 
@@ -109,9 +116,6 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_sessions.c
   src/host/tr_host_transfer.c
   src/host/tr_update.c
-  src/capture/tr_capture_hypr.c
-  src/capture/tr_capture_displays.c
-  src/capture/tr_capture_wayland.c
   src/encoder/tr_encoder_nvenc.c
   src/encoder/tr_encoder_nvenc_probe.c
   src/encoder/tr_encoder_vaapi.c
@@ -120,6 +124,23 @@ set(TR_LINUX_SOURCES
   src/encoder/tr_vaapi_bitstream.c
   src/encoder/tr_vaapi_buffers.c
   src/encoder/tr_encoder.c
+  src/tr_audio_pipewire.c
+  src/tr_omarchy.c
+  "${TR_SHARED_DIR}/MiniQr.c"
+  src/main.c
+)
+if(TAILREMOTE_X11)
+  list(APPEND TR_LINUX_SOURCES
+    src/x11/tr_x11_capture.c
+    src/x11/tr_x11_input.c
+    src/x11/tr_x11_clipboard.c
+    src/x11/tr_x11_stubs.c
+  )
+else()
+  list(APPEND TR_LINUX_SOURCES
+  src/capture/tr_capture_hypr.c
+  src/capture/tr_capture_displays.c
+  src/capture/tr_capture_wayland.c
   src/tr_input_wayland.c
   src/tr_input_keyboard.c
   src/input/tr_input_xkb.c
@@ -129,8 +150,6 @@ set(TR_LINUX_SOURCES
   src/tr_wayland_dnd_protocol.c
   src/tr_drop_target_hypr.c
   src/tr_drop_target_geometry.c
-  src/tr_audio_pipewire.c
-  src/tr_omarchy.c
   src/panel/tr_panel_state.c
   src/panel/tr_panel_peers.c
   src/panel/tr_panel_runtime.c
@@ -142,11 +161,10 @@ set(TR_LINUX_SOURCES
   src/panel/tr_panel_peer_actions.c
   src/panel/tr_panel_events.c
   src/panel/tr_panel_wayland.c
-  "${TR_SHARED_DIR}/MiniQr.c"
-  src/main.c
   ${TR_WL_GENERATED_SRCS}
   ${TR_WL_GENERATED_HDRS}
-)
+  )
+endif()
 
 add_executable(tailremote ${TR_LINUX_SOURCES})
 target_include_directories(tailremote PRIVATE
@@ -179,11 +197,16 @@ target_link_libraries(tailremote PRIVATE
   tailrtc
   tailopus
   tailhttp
-  PkgConfig::WAYLAND_CLIENT
   dl
   pthread
   m
 )
+if(TAILREMOTE_X11)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_X11=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::X11LIBS)
+else()
+  target_link_libraries(tailremote PRIVATE PkgConfig::WAYLAND_CLIENT)
+endif()
 if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)

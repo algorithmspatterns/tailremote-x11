@@ -275,9 +275,15 @@ static void print_local_diagnostics(void) {
     }
 
     const char *pw_state = probe_pipewire_state();
+#ifdef TAILREMOTE_X11
+    printf("Subsystems: pipewire=%s, xclip=%s, DISPLAY=%s\n",
+           pw_state, has_executable_in_path("xclip") ? "ok" : "missing",
+           getenv("DISPLAY") ? getenv("DISPLAY") : "unset");
+#else
     bool has_wl_clip = has_executable_in_path("wl-copy") && has_executable_in_path("wl-paste");
     printf("Subsystems: pipewire=%s, wl-clipboard=%s\n",
            pw_state, has_wl_clip ? "ok" : "missing");
+#endif
     printf("Logs:       journalctl --user -u tailremote-host.service -n 50 --no-pager\n");
 }
 
@@ -304,7 +310,7 @@ static bool str_contains_ci(const char *hay, const char *needle) {
     return false;
 }
 
-static bool detect_hyprland(void) {
+static __attribute__((unused)) bool detect_hyprland(void) {
     const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
     if (sig && sig[0] != '\0') return true;
 
@@ -349,10 +355,14 @@ static const char *detect_platform_tag(const tr_jv_t *status_root) {
             return "linux/omarchy";
         }
     }
+#ifdef TAILREMOTE_X11
+    return "linux/x11";
+#else
     if (detect_hyprland()) {
         return "linux/hyprland";
     }
     return "linux/wayland";
+#endif
 }
 
 static int cmd_status(int argc, char **argv) {
@@ -584,6 +594,12 @@ static int cmd_up(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+#ifdef TAILREMOTE_X11
+    /* Drop a TAILREMOTE virtual monitor left behind by a crashed previous run. */
+    if (tr_capture_remove_headless("TAILREMOTE") == 0) {
+        fprintf(stderr, "Removed leftover TAILREMOTE virtual display from a previous run.\n");
+    }
+#endif
     tr_host_t *host = tr_host_create(&cfg);
     if (!host) {
         fprintf(stderr, "Failed to initialize TailRemote host\n");

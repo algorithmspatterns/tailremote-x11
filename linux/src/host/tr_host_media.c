@@ -220,6 +220,12 @@ static void handle_json_input(tr_session_t *s, const char *data, size_t len) {
         if (code[0]) {
             tr_input_key(in, code, strcmp(action, "down") == 0, mods);
         }
+#ifdef TAILREMOTE_X11
+    } else if (strcmp(type, "text") == 0 && in) {
+        /* Soft keyboards (phones/tablets) send composed text instead of key codes. */
+        const char *text = tr_jv_str(tr_jv_get(root, "text"), "");
+        if (text[0]) tr_input_type_text(in, text);
+#endif
     }
     tr_json_free(root);
 }

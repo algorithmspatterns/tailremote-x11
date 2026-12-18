@@ -75,9 +75,16 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "networkError", host->ts.error);
     tr_jb_kv_bool(&jb, "launchAtLogin", false);
     tr_jb_kv_bool(&jb, "remoteUnlock", false);
+#ifdef TAILREMOTE_X11
+    /* X11 backend: virtual display = RandR monitor on an enlarged framebuffer. */
+    tr_jb_kv_bool(&jb, "displayModes", true);
+    tr_jb_kv_bool(&jb, "virtualDisplays", getenv("TAILREMOTE_X11_NO_VIRTUAL") == NULL);
+    tr_jb_kv_bool(&jb, "virtualDisplayDriverInstalled", true);
+#else
     tr_jb_kv_bool(&jb, "displayModes", true);
     tr_jb_kv_bool(&jb, "virtualDisplays", true);
     tr_jb_kv_bool(&jb, "virtualDisplayDriverInstalled", true);
+#endif
 
     tr_jb_kv_arr_begin(&jb, "sessions");
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
