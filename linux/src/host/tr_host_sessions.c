@@ -311,12 +311,26 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
     tailhttp_send_error(conn, 404, "Not found", NULL, false);
 }
 
+#define TR_VDISP_MIN_W 320
+#define TR_VDISP_MIN_H 200
+
+/* Only the X11 backend offers sizes below 640x480 (see "customModes" in /api/status). */
+static bool wants_exact_size(const tr_jv_t *body) {
+#ifdef TAILREMOTE_X11
+    return tr_jv_bool(tr_jv_get(body, "exact"), false);
+#else
+    (void)body;
+    return false;
+#endif
+}
+
 /*
  * Phones report a screen smaller than a usable desktop (390x844). Scale it up in proportion, as the
  * macOS host does (normalizedVirtualLogicalSize). Returns false if the size is out of range.
  */
-static bool normalize_virtual_size(int *w, int *h) {
+static bool normalize_virtual_size(int *w, int *h, bool exact) {
     if (*w < 1 || *h < 1 || *w > 7680 || *h > 4320) return false;
+    if (exact) return *w >= TR_VDISP_MIN_W && *h >= TR_VDISP_MIN_H; /* the viewer chose a small size on purpose */
     if (*w >= 640 && *h >= 480) return true;
     double sx = 640.0 / *w, sy = 600.0 / *h;
     double k = sx > sy ? sx : sy;
@@ -328,14 +342,14 @@ static bool normalize_virtual_size(int *w, int *h) {
     return true;
 }
 
-static void compute_virtual_pixels(int logical_w, int logical_h, bool hidpi,
+static void compute_virtual_pixels(int logical_w, int logical_h, bool hidpi, bool exact,
                                    int *pw_out, int *ph_out, float *scale_out) {
     int scale_int = hidpi ? 2 : 1;
     int pw = logical_w * scale_int;
     int ph = logical_h * scale_int;
-    if (pw < 640) pw = 640;
+    if (pw < 640 && !exact) pw = 640;
     if (pw > 7680) pw = 7680;
-    if (ph < 480) ph = 480;
+    if (ph < 480 && !exact) ph = 480;
     if (ph > 4320) ph = 4320;
     pw &= ~1;
     ph &= ~1;
@@ -403,15 +417,16 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
         int w = (int)tr_jv_i64(tr_jv_get(body, "width"), 1920);
         int h = (int)tr_jv_i64(tr_jv_get(body, "height"), 1080);
         bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
+        bool exact = wants_exact_size(body);
         tr_json_free(body);
 
-        if (!normalize_virtual_size(&w, &h)) {
+        if (!normalize_virtual_size(&w, &h, exact)) {
             tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
             return;
         }
         int pw = 0, ph = 0;
         float scale = 1.0f;
-        compute_virtual_pixels(w, h, hidpi, &pw, &ph, &scale);
+        compute_virtual_pixels(w, h, hidpi, exact, &pw, &ph, &scale);
 
         char out_name[64] = {0};
         pthread_mutex_lock(&host->vdisp_mu);
@@ -491,15 +506,16 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
             int w = (int)tr_jv_i64(tr_jv_get(body, "width"), 1920);
             int h = (int)tr_jv_i64(tr_jv_get(body, "height"), 1080);
             bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
+            bool exact = wants_exact_size(body);
             tr_json_free(body);
 
-            if (!normalize_virtual_size(&w, &h)) {
+            if (!normalize_virtual_size(&w, &h, exact)) {
                 tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
                 return;
             }
             int pw = 0, ph = 0;
             float scale = 1.0f;
-            compute_virtual_pixels(w, h, hidpi, &pw, &ph, &scale);
+            compute_virtual_pixels(w, h, hidpi, exact, &pw, &ph, &scale);
 
             char out_name[64] = {0};
             pthread_mutex_lock(&host->vdisp_mu);

@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { viewerMatchTarget } from './display-mode.js';
+import { matchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
@@ -164,7 +164,7 @@ function startViewer() {
   function refreshBadges() {
     if (!display || !prefs) return;
     const isWin = host?.platform === 'windows';
-    const target = viewerMatchTarget(host?.platform);
+    const target = matchTarget(host, display.id);
     const curW = isWin ? (display.pixelWidth || display.width) : display.width;
     const curH = isWin ? (display.pixelHeight || display.height) : display.height;
     const mismatch = !phoneViewer && (curW !== target.width || curH !== target.height);
@@ -376,9 +376,9 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
-    if (next.isVirtual && matchViewer && !phoneViewer) {
+    if (next.isVirtual && matchViewer && (!phoneViewer || host.customModes)) {
       const isWin = host.platform === 'windows';
-      const target = viewerMatchTarget(host.platform);
+      const target = matchTarget(host, next.id);
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;
       const curH = isWin ? (next.pixelHeight || next.height) : next.height;
       const curHiDPI = !isWin && (next.pixelWidth || next.width) > next.width;
@@ -569,7 +569,7 @@ function startViewer() {
     button.disabled = true;
     const generation = beginSelection();
     try {
-      const created = await api('/api/displays', 'POST', viewerMatchTarget(host?.platform));
+      const created = await api('/api/displays', 'POST', matchTarget(host));
       await selectDisplay(created, true, generation);
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;

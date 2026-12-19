@@ -344,3 +344,231 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
   document.addEventListener('fullscreenchange', render, {signal:controller.signal});
   return () => controller.abort();
 }
+
+/*
+ * Hosts with `customModes` (Linux X11): any resolution. Fewer pixels on the same viewer screen make
+ * everything larger, also in programs that are already open. The choice is kept on each device.
+ */
+const SIZE_KEY = 'tailremote.customSize';
+const SIZE_STEPS = [40, 50, 60, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+const SIZE_MIN = [320, 200];
+const SIZE_MAX = [7680, 4320];
+const even = (n) => Math.round(n / 2) * 2;
+const inRange = (w, h, factor = 1) =>
+  w >= SIZE_MIN[0] && h >= SIZE_MIN[1] && w * factor <= SIZE_MAX[0] && h * factor <= SIZE_MAX[1];
+
+const SIZE_TEXT = {
+  en: {
+    size: 'Size', smaller: 'Smaller', larger: 'Larger', fit: 'Fit my screen', fitted: 'Fits my screen',
+    custom: 'Resolution', width: 'Width', height: 'Height', apply: 'Apply',
+    sharp: 'Sharp text', off: 'Off', on: 'On', sharpNote: 'Sharp text works in programs opened after the change.',
+    range: 'Use a size from 320 × 200 to 7680 × 4320.',
+  },
+  ru: {
+    size: 'Размер', smaller: 'Мельче', larger: 'Крупнее', fit: 'Подогнать под экран', fitted: 'Подогнано под экран',
+    custom: 'Разрешение', width: 'Ширина', height: 'Высота', apply: 'Применить',
+    sharp: 'Чёткий текст', off: 'Выкл', on: 'Вкл', sharpNote: 'Чёткий текст действует в программах, открытых после включения.',
+    range: 'Укажи размер от 320 × 200 до 7680 × 4320.',
+  },
+};
+const sizeText = () =>
+  SIZE_TEXT[(typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase().startsWith('ru') ? 'ru' : 'en'];
+
+function isPhoneScreen() {
+  const { width, height } = viewerScreenSize();
+  return Math.min(width, height) < 600;
+}
+
+export function loadSizeChoice() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(SIZE_KEY) || 'null');
+  } catch {}
+  const zoom = Number(saved?.zoom);
+  const choice = {
+    zoom: zoom >= SIZE_STEPS[0] && zoom <= SIZE_STEPS[SIZE_STEPS.length - 1] ? zoom : isPhoneScreen() ? 75 : 100,
+    sharp: saved?.sharp === true,
+  };
+  const [width, height] = [Number(saved?.width), Number(saved?.height)];
+  if (inRange(width, height)) Object.assign(choice, { width, height });
+  return choice;
+}
+
+function saveSizeChoice(choice) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(choice));
+  } catch {}
+}
+
+/* Mode request for a choice: `zoom` 200 means everything is twice as large as on the viewer's own screen. */
+export function customTarget(choice, displayId = 'DESKTOP') {
+  let { width, height } = choice;
+  if (!width || !height) {
+    const scr = viewerScreenSize();
+    width = even((scr.width * 100) / choice.zoom);
+    height = even((scr.height * 100) / choice.zoom);
+    // Keep the shape of the screen when a limit is reached.
+    const grow = Math.max(1, SIZE_MIN[0] / width, SIZE_MIN[1] / height);
+    const shrink = Math.min(1, SIZE_MAX[0] / width, SIZE_MAX[1] / height);
+    if (grow > 1 || shrink < 1) {
+      width = even(width * grow * shrink);
+      height = even(height * grow * shrink);
+    }
+  }
+  // Only a separate desktop has its own text DPI; on a shared one 2x would just make everything small.
+  const hiDPI = choice.sharp === true && displayId === 'DESKTOP' && inRange(width, height, 2);
+  return { width, height, hiDPI, exact: true };
+}
+
+export function matchTarget(host, displayId) {
+  return host?.customModes ? customTarget(loadSizeChoice(), displayId) : viewerMatchTarget(host?.platform);
+}
+
+export function customDisplayControls(content, initialDisplay, onChange) {
+  const text = sizeText();
+  const path = '/api/displays/' + encodeURIComponent(initialDisplay.id) + '/mode';
+  const controller = new AbortController();
+  const active = () => !controller.signal.aborted && box.isConnected;
+  let display = initialDisplay;
+  let choice = loadSizeChoice();
+  let busy = false;
+
+  const make = (tag, className, label) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (label) node.textContent = label;
+    if (tag === 'button') node.type = 'button';
+    return node;
+  };
+  const field = (label, ...controls) => {
+    const row = make('div', 'field');
+    row.append(make('span', '', label), ...controls);
+    return row;
+  };
+  const group = (label, ...buttons) => {
+    const node = make('div', 'segmented');
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-label', label);
+    node.append(...buttons);
+    return node;
+  };
+
+  const box = make('fieldset', 'displayMode customSize');
+  const smaller = make('button', '', '−');
+  const percent = make('output', 'sizePercent');
+  const larger = make('button', '', '+');
+  smaller.title = text.smaller;
+  larger.title = text.larger;
+  smaller.setAttribute('aria-label', text.smaller);
+  larger.setAttribute('aria-label', text.larger);
+  const fit = make('button', 'matchAction');
+  const actions = make('div', 'modeActions');
+  actions.append(fit);
+  const form = make('form', 'sizeForm');
+  const numberInput = (label, min, max) => {
+    const input = make('input');
+    Object.assign(input, { type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 4 });
+    input.setAttribute('aria-label', `${label} (${min}–${max})`);
+    return input;
+  };
+  const widthInput = numberInput(text.width, SIZE_MIN[0], SIZE_MAX[0]);
+  const heightInput = numberInput(text.height, SIZE_MIN[1], SIZE_MAX[1]);
+  const submit = make('button', '', text.apply);
+  submit.type = 'submit';
+  form.append(widthInput, make('span', '', '×'), heightInput, submit);
+  const customRow = make('div', 'sizeCustom');
+  customRow.append(make('span', '', text.custom), form);
+  const sharpOff = make('button', '', text.off);
+  const sharpOn = make('button', '', text.on);
+  const message = make('p', 'sub');
+  message.setAttribute('role', 'status');
+  box.append(field(text.size, group(text.size, smaller, percent, larger)), actions, customRow);
+  if (display.id === 'DESKTOP') {
+    box.append(field(text.sharp, group(text.sharp, sharpOff, sharpOn)), make('p', 'sub', text.sharpNote));
+  }
+  box.append(message);
+  content.append(box);
+
+  const currentPercent = () => {
+    const scr = viewerScreenSize();
+    return Math.round(100 * Math.min(scr.width / display.width, scr.height / display.height));
+  };
+  const sameSize = (a, b) => a.width === b.width && a.height === b.height;
+  // The next step that really changes the size (the limits can make several steps equal).
+  const step = (direction) => {
+    const from = currentPercent();
+    const steps = direction > 0 ? SIZE_STEPS.filter((z) => z > from + 1) : SIZE_STEPS.filter((z) => z < from - 1).reverse();
+    return steps.find((zoom) => {
+      const next = customTarget({ zoom }, display.id);
+      return direction > 0 ? next.width < display.width : next.width > display.width;
+    });
+  };
+  const sharpNow = () => display.pixelWidth / display.width >= 1.5;
+
+  function render() {
+    percent.textContent = currentPercent() + '%';
+    smaller.disabled = !step(-1);
+    larger.disabled = !step(1);
+    const fitted = customTarget({ zoom: choice.zoom }, display.id);
+    fit.disabled = sameSize(fitted, display);
+    fit.textContent = `${fit.disabled ? text.fitted : text.fit} (${size(fitted.width, fitted.height)})`;
+    if (!form.contains(document.activeElement)) {
+      widthInput.value = display.width;
+      heightInput.value = display.height;
+    }
+    sharpOff.setAttribute('aria-pressed', String(!sharpNow()));
+    sharpOn.setAttribute('aria-pressed', String(sharpNow()));
+    sharpOn.disabled = !inRange(display.width, display.height, 2);
+  }
+  function report(value) {
+    message.textContent = value;
+    message.hidden = !value;
+  }
+  async function apply(next) {
+    if (!active() || busy) return;
+    bumpDisplayModeVersion();
+    busy = box.disabled = true;
+    report('');
+    try {
+      display = await api(path, 'POST', customTarget(next, display.id));
+      choice = next;
+      saveSizeChoice(choice);
+      bumpDisplayModeVersion();
+      if (active()) render();
+      await onChange(display, true);
+    } catch (error) {
+      if (active()) report(error.message);
+    } finally {
+      busy = box.disabled = false;
+    }
+  }
+  const zoomBy = (direction) => {
+    const zoom = step(direction);
+    if (zoom) apply({ zoom, sharp: choice.sharp });
+  };
+  smaller.onclick = () => zoomBy(-1);
+  larger.onclick = () => zoomBy(1);
+  fit.onclick = () => apply({ zoom: choice.zoom, sharp: choice.sharp });
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const width = even(Number(widthInput.value));
+    const height = even(Number(heightInput.value));
+    if (!inRange(width, height)) {
+      report(text.range);
+      return;
+    }
+    document.activeElement?.blur?.();
+    apply({ zoom: choice.zoom, sharp: choice.sharp, width, height });
+  };
+  const setSharp = (sharp) => {
+    if (sharp !== sharpNow()) apply({ ...choice, sharp });
+  };
+  sharpOff.onclick = () => setSharp(false);
+  sharpOn.onclick = () => setSharp(true);
+  report('');
+  render();
+  const { signal } = controller;
+  window.addEventListener('resize', render, { signal });
+  screen?.orientation?.addEventListener?.('change', render, { signal });
+  return () => controller.abort();
+}

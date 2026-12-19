@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
+import { customDisplayControls, displayModeControls, getDisplayModeVersion, matchTarget, windowsDisplayModes } from './display-mode.js';
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -330,7 +330,7 @@ export function installPanels({
                 }, 1000)
               : null;
           try {
-            const created = await api('/api/displays', 'POST', viewerMatchTarget(hostData.platform));
+            const created = await api('/api/displays', 'POST', matchTarget(hostData));
             if (!isSelectionCurrent(creationGeneration)) return;
             await selectDisplay(created, true, creationGeneration);
           } catch (error) {
@@ -352,7 +352,8 @@ export function installPanels({
     // Render cached displays immediately on open.
     renderDisplayList(hostSnapshot);
 
-    const showModes = !phoneViewer && hostSnapshot.displayModes !== false;
+    const customSize = hostSnapshot.customModes === true && getDisplay()?.isVirtual === true;
+    const showModes = customSize || (!phoneViewer && hostSnapshot.displayModes !== false);
     let modeHost = null;
     const renderModeControls = (hostData) => {
       if (!modeHost || !showModes) return;
@@ -383,7 +384,9 @@ export function installPanels({
         const connState = getCurrent()?.pc?.connectionState;
         if (applied && (updated.reconnectRequired || !getCurrent()?.id || connState === 'failed' || connState === 'disconnected' || connState === 'closed')) return connect();
       };
-      if (hostData.platform === 'windows') {
+      if (customSize) {
+        disposeModes = customDisplayControls(modeHost, getDisplay(), modeChanged);
+      } else if (hostData.platform === 'windows') {
         disposeModes = windowsDisplayModes(modeHost, getDisplay(), modeChanged, () => getCurrent()?.id);
       } else {
         disposeModes = displayModeControls(modeHost, getDisplay().id, modeChanged, hostData);
