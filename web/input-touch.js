@@ -331,6 +331,9 @@ export function installTouchInput({
     gesture = null;
   });
 
+  // With a modifier held, a Russian letter means the key it shares with a Latin letter (Ctrl+С is Ctrl+C).
+  const RU_LETTERS = 'йцукенгшщзфывапролдячсмить';
+  const RU_KEYS = 'qwertyuiopasdfghjklzxcvbnm';
   // Zero-width space sentinel for soft-keyboard backspace detection.
   const spacer = '\u200b';
   let compositionTimer = 0;
@@ -352,8 +355,10 @@ export function installTouchInput({
   function flushText() {
     const value = softKeyboard.value.replace(/^\u200b/, '');
     if (value) {
-      if (latched.size && /^[a-z\d]$/i.test(value)) {
-        const code = /[a-z]/i.test(value) ? 'Key' + value.toUpperCase() : 'Digit' + value;
+      const ruIndex = value.length === 1 ? RU_LETTERS.indexOf(value.toLowerCase()) : -1;
+      const letter = ruIndex >= 0 ? RU_KEYS[ruIndex] : value;
+      if (latched.size && /^[a-z\d]$/i.test(letter)) {
+        const code = /[a-z]/i.test(letter) ? 'Key' + letter.toUpperCase() : 'Digit' + letter;
         const mods = modifiers();
         if (onBeforePaste && code === 'KeyV' && (((mods & 8) && !(mods & 1)) || (mods & 2)) && !(mods & 4)) {
           const consumed = consumeLatched ? consumeLatched() : [];

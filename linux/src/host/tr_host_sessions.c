@@ -311,6 +311,23 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
     tailhttp_send_error(conn, 404, "Not found", NULL, false);
 }
 
+/*
+ * Phones report a screen smaller than a usable desktop (390x844). Scale it up in proportion, as the
+ * macOS host does (normalizedVirtualLogicalSize). Returns false if the size is out of range.
+ */
+static bool normalize_virtual_size(int *w, int *h) {
+    if (*w < 1 || *h < 1 || *w > 7680 || *h > 4320) return false;
+    if (*w >= 640 && *h >= 480) return true;
+    double sx = 640.0 / *w, sy = 600.0 / *h;
+    double k = sx > sy ? sx : sy;
+    int nw = (int)(*w * k / 2.0 + 0.5) * 2;
+    int nh = (int)(*h * k / 2.0 + 0.5) * 2;
+    if (nw > 7680 || nh > 4320) return false;
+    *w = nw;
+    *h = nh;
+    return true;
+}
+
 static void compute_virtual_pixels(int logical_w, int logical_h, bool hidpi,
                                    int *pw_out, int *ph_out, float *scale_out) {
     int scale_int = hidpi ? 2 : 1;
@@ -388,7 +405,7 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
         bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
         tr_json_free(body);
 
-        if (w < 640 || w > 7680 || h < 480 || h > 4320) {
+        if (!normalize_virtual_size(&w, &h)) {
             tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
             return;
         }
@@ -476,7 +493,7 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
             bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
             tr_json_free(body);
 
-            if (w < 640 || w > 7680 || h < 480 || h > 4320) {
+            if (!normalize_virtual_size(&w, &h)) {
                 tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
                 return;
             }
