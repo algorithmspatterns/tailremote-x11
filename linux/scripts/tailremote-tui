@@ -36,7 +36,7 @@ def T(en, ru):
 
 MODES = {
     "desktop": {
-        "args": ["up", "--direct", "--no-serve", "--desktop"],
+        "args": ["up", "--tailnet", "--desktop"],
         "name": lambda: T("Independent desktop", "Независимый рабочий стол"),
         "about": lambda: T(
             "A separate desktop for the remote user: its own pointer, focus and windows. The laptop "
@@ -47,7 +47,7 @@ MODES = {
             "display»; в следующий раз выбери там «Desktop»."),
     },
     "screen": {
-        "args": ["up", "--direct", "--no-serve"],
+        "args": ["up", "--tailnet"],
         "name": lambda: T("Laptop screen", "Экран ноутбука"),
         "about": lambda: T(
             "Shows and controls the same screen as on the laptop. One pointer for both. \"+ Add "
@@ -57,12 +57,12 @@ MODES = {
     },
     "https": {
         "args": ["up", "--desktop"],
-        "name": lambda: T("HTTPS, Tailscale only", "HTTPS, только Tailscale"),
+        "name": lambda: T("HTTPS without a token", "HTTPS без токена"),
         "about": lambda: T(
-            "Independent desktop on an encrypted page. Not open to the home network, no token: every "
+            "Independent desktop on an HTTPS page, through Tailscale too. There is no token: every "
             "device in your tailnet can connect. Turns on \"tailscale serve\" on port %d until you stop "
             "the host." % HTTPS_PORT,
-            "Независимый стол на зашифрованной странице. Для домашней сети закрыт, токена нет: войти "
+            "Независимый стол на странице HTTPS, тоже через Tailscale. Токена нет: войти "
             "может любое устройство твоего tailnet. До остановки хоста включает «tailscale serve» на "
             "порту %d." % HTTPS_PORT),
     },
@@ -91,16 +91,6 @@ def journal(*match, lines=60):
     return [l for l in out.splitlines() if l.strip()]
 
 
-def home_ip():
-    """Address in the local network: the main route, not the VPN that overrides it."""
-    code, out = run("ip", "-j", "route", "show", "table", "main", "default")
-    try:
-        routes = sorted(json.loads(out), key=lambda r: r.get("metric", 0)) if code == 0 else []
-        return next((r["prefsrc"] for r in routes if r.get("prefsrc")), None)
-    except (ValueError, AttributeError):
-        return None
-
-
 def tailscale():
     code, out = run("tailscale", "status", "--json")
     try:
@@ -123,7 +113,9 @@ def port_busy():
 
 
 def mode_of(exec_start):
-    if "--direct" not in exec_start:
+    if "--direct" in exec_start:
+        return "open"  # started by hand; the menu never opens the port to other networks
+    if "--tailnet" not in exec_start:
         return "https"
     return "desktop" if "--desktop" in exec_start else "screen"
 
@@ -146,7 +138,6 @@ def collect():
     st["state"] = u.get("ActiveState", "unknown")
     st["running"] = st["state"] in ("active", "activating", "reloading")
     st["ts"] = tailscale()
-    st["lan"] = home_ip()
     st["mode"] = st["token"] = st["viewers"] = None
     st["foreign"] = False
     if st["running"]:
@@ -180,10 +171,9 @@ def links(st):
         return out
     if not st["token"]:
         return []
-    for title, ip in ((T("Through Tailscale", "Через Tailscale"), ts["ip"] if ts["up"] else None),
-                      (T("Home network", "Домашняя сеть"), st["lan"])):
-        if ip:
-            out.append((title, "http://%s:%d/?token=%s" % (ip, PORT, st["token"])))
+    if ts["up"] and ts["ip"]:
+        out.append((T("Through Tailscale", "Через Tailscale"),
+                    "http://%s:%d/?token=%s" % (ts["ip"], PORT, st["token"])))
     return out
 
 
@@ -290,6 +280,8 @@ class App:
             elif st["foreign"]:
                 why = T("Port %d is in use: the host was started without this menu. Stop it there (Ctrl+C) first.",
                         "Порт %d занят: хост запущен не из этого меню. Сначала останови его там (Ctrl+C).") % PORT
+            elif not st["ts"]["up"]:
+                why = T("Connect Tailscale first: tailscale up", "Сначала подключи Tailscale: tailscale up")
             elif mid == "https" and not st["ts"]["certs"]:
                 why = T("HTTPS certificates are off. Turn them on at login.tailscale.com/admin/dns",
                         "HTTPS-сертификаты выключены. Включить: login.tailscale.com/admin/dns")
@@ -323,8 +315,13 @@ class App:
         if st["running"]:
             n = int(st["uptime"]) // 60
             up = T("%d h %02d min", "%d ч %02d мин") % (n // 60, n % 60) if n >= 60 else T("%d min", "%d мин") % n
-            y = self.para(y, "● " + T("Running", "Работает") + ": " + MODES[st["mode"]]["name"]() + ", " + up,
+            y = self.para(y, "● " + T("Running", "Работает") + ": " +
+                          (MODES[st["mode"]]["name"]() if st["mode"] in MODES else "--direct") + ", " + up,
                           self.pair(1) | curses.A_BOLD)
+            if st["mode"] == "open":
+                y = self.para(y, T("Port %d is open to every network, Wi-Fi too. Switch to a mode below to close it.",
+                                   "Порт %d открыт для всех сетей, и для Wi-Fi. Чтобы закрыть, перейди в режим ниже.")
+                              % PORT, self.pair(3))
         elif st["state"] == "deactivating":
             y = self.para(y, "● " + T("Stopping…", "Останавливается…"), self.pair(2))
         elif st["foreign"]:

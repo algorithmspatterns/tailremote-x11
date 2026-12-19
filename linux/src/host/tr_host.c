@@ -571,13 +571,26 @@ int tr_host_start(tr_host_t *host) {
         snprintf(host->hostname, sizeof(host->hostname), "%s", host->ts.hostname);
     }
 
+    if (host->cfg.tailnet_only) {
+        if (!host->ts.running || !host->ts.ipv4[0]) {
+            fprintf(stderr, "--tailnet: Tailscale is not connected.\n");
+            return -1;
+        }
+        if (!tr_tailscale_is_userspace(host->ts.ipv4)) {
+            fprintf(stderr, "--tailnet needs tailscaled with --tun=userspace-networking. "
+                            "Use 'up' (tailscale serve) instead.\n");
+            return -1;
+        }
+    }
+
     if (tr_host_start_http(host) != 0) return -1;
 
     uint16_t bound_port = tailhttp_port(host->http);
     if (host->cfg.direct_mode) {
         char ips[4][64];
         size_t n = tr_tailscale_local_ipv4s(ips, 4);
-        tr_host_format_direct_share_url(n > 0 ? ips[0] : "127.0.0.1", bound_port,
+        const char *share_ip = host->cfg.tailnet_only ? host->ts.ipv4 : (n > 0 ? ips[0] : "127.0.0.1");
+        tr_host_format_direct_share_url(share_ip, bound_port,
                                         host->direct_token, host->url, sizeof(host->url));
     } else if (host->ts.running && host->ts.url[0] && !host->cfg.no_serve) {
         char serr[256] = {0};

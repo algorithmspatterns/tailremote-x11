@@ -278,3 +278,18 @@ size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out) {
     freeifaddrs(ifaddr);
     return count;
 }
+
+bool tr_tailscale_is_userspace(const char *ts_ipv4) {
+    if (!ts_ipv4 || !ts_ipv4[0]) return false;
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0) return false;
+    bool found = false;
+    for (struct ifaddrs *ifa = ifaddr; ifa && !found; ifa = ifa->ifa_next) {
+        char ip[64];
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        found = inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, ip, sizeof(ip)) &&
+                strcmp(ip, ts_ipv4) == 0;
+    }
+    freeifaddrs(ifaddr);
+    return !found;
+}

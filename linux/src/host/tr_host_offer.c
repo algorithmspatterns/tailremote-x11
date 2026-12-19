@@ -300,12 +300,13 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     const char *host_ips[8];
     size_t ip_count = 0;
     char ts_ipv4[64] = {0};
-    if (!is_direct_req) {
+    bool via_tailnet = !is_direct_req || host->cfg.tailnet_only;
+    if (via_tailnet) {
         pthread_mutex_lock(&host->mu);
         snprintf(ts_ipv4, sizeof(ts_ipv4), "%s", host->ts.ipv4);
         pthread_mutex_unlock(&host->mu);
     }
-    if (!is_direct_req && ts_ipv4[0]) {
+    if (via_tailnet && ts_ipv4[0]) {
         snprintf(ip_storage[ip_count], 64, "%s", ts_ipv4);
         host_ips[ip_count] = ip_storage[ip_count];
         ip_count++;

@@ -262,7 +262,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     int dual_stack = 0;
-    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    rtc->sock = rtc->config.loopback_only ? TAILRTC_INVALID_SOCK : socket(AF_INET6, SOCK_DGRAM, 0);
     if (tailrtc_sock_is_valid(rtc->sock)) {
         int v6only = 0;
         if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
@@ -293,7 +293,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         struct sockaddr_in bind4;
         memset(&bind4, 0, sizeof(bind4));
         bind4.sin_family = AF_INET;
-        bind4.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind4.sin_addr.s_addr = htonl(rtc->config.loopback_only ? INADDR_LOOPBACK : INADDR_ANY);
         bind4.sin_port = 0;
         if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
             tailrtc_destroy(rtc);

@@ -318,6 +318,12 @@ tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
     rcfg.min_bitrate_bps = 300000u;
     rcfg.mtu = 1200;
     rcfg.tailscale_only = (!s->direct && !s->host->cfg.allow_local_offer) ? 1 : 0;
+    if (s->host->cfg.tailnet_only ||
+        (rcfg.tailscale_only && tr_tailscale_is_userspace(s->host_ip))) {
+        /* Peers arrive from 127.0.0.1 here, so the address filter would drop them. */
+        rcfg.tailscale_only = 0;
+        rcfg.loopback_only = 1;
+    }
 
     return tailrtc_create(&rcfg);
 }

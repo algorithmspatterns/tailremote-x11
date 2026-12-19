@@ -90,7 +90,9 @@ static void print_help(void) {
         "  --desktop                   'Add virtual display' opens an independent desktop (Xvnc)\n"
 #endif
         "  --direct                    Direct Network mode (0.0.0.0 + session token auth)\n"
-        "  --token <TOKEN>             Custom token for --direct mode\n"
+        "  --tailnet                   Only tailnet peers + session token; no port open on other networks\n"
+        "                              (needs tailscaled with userspace networking)\n"
+        "  --token <TOKEN>             Custom token for --direct and --tailnet modes\n"
         "  --no-serve                  Do not run 'tailscale serve --bg'\n"
         "  --allow-local               Allow WebRTC offers from 127.0.0.1 (testing)\n",
         TAILREMOTE_VERSION);
@@ -560,6 +562,7 @@ static int cmd_up(int argc, char **argv) {
     char default_web[PATH_MAX];
     resolve_default_web_dir(default_web, sizeof(default_web));
     cfg.web_dir = default_web;
+    bool lan_requested = false;
 
     for (int i = 0; i < argc; ++i) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
@@ -586,6 +589,11 @@ static int cmd_up(int argc, char **argv) {
 #endif
         } else if (strcmp(argv[i], "--direct") == 0) {
             cfg.direct_mode = true;
+            lan_requested = true;
+        } else if (strcmp(argv[i], "--tailnet") == 0) {
+            cfg.direct_mode = true;
+            cfg.tailnet_only = true;
+            cfg.no_serve = true;
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             cfg.direct_token = argv[++i];
         } else if (strcmp(argv[i], "--no-serve") == 0) {
@@ -599,6 +607,11 @@ static int cmd_up(int argc, char **argv) {
             fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 1;
         }
+    }
+
+    if (cfg.tailnet_only && lan_requested) {
+        fprintf(stderr, "--direct and --tailnet exclude each other\n");
+        return 1;
     }
 
     signal(SIGPIPE, SIG_IGN);
@@ -627,7 +640,7 @@ static int cmd_up(int argc, char **argv) {
 
     printf("TailRemote %s running\n", TAILREMOTE_VERSION);
     printf("  Local HTTP: http://%s:%u\n",
-           cfg.direct_mode ? "0.0.0.0" : "127.0.0.1",
+           cfg.direct_mode && !cfg.tailnet_only ? "0.0.0.0" : "127.0.0.1",
            (unsigned)tr_host_http_port(host));
     printf("  Viewer URL: %s\n", tr_host_url(host));
     if (cfg.direct_mode) {

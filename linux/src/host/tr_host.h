@@ -14,6 +14,7 @@ typedef struct {
     const char *web_dir;        /* Path to static web/ assets */
     bool headless;              /* Ensure a headless Hyprland output if no display exists */
     bool direct_mode;           /* Listen on 0.0.0.0 with session token auth instead of Tailscale Serve */
+    bool tailnet_only;          /* With direct_mode: listen on 127.0.0.1 only; userspace tailscaled forwards tailnet peers there */
     const char *direct_token;   /* Optional pre-set Direct Network token (auto-generated if NULL) */
     bool no_serve;              /* Skip running `tailscale serve` automatically */
     bool allow_local_offer;     /* Allow /api/offer from 127.0.0.1 (for local testing) */
