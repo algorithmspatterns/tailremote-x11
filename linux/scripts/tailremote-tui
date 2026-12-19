@@ -1,0 +1,595 @@
+#!/usr/bin/python3
+"""Terminal menu that starts and controls the TailRemote X11 host.
+
+The host runs as the systemd user unit `tailremote`, so it keeps running after you
+close this menu or the SSH session. Python standard library only.
+"""
+
+import curses
+import json
+import locale
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+BIN = os.path.join(ROOT, "linux", "build-x11-rel", "tailremote")
+UNIT = "tailremote"
+PORT = 7442
+HTTPS_PORT = 7443
+CONFIG = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "tailremote", "tui.json")
+
+LANG = "en"
+
+
+def T(en, ru):
+    return ru if LANG == "ru" else en
+
+
+MODES = {
+    "desktop": {
+        "args": ["up", "--direct", "--no-serve", "--desktop"],
+        "name": lambda: T("Independent desktop", "Независимый рабочий стол"),
+        "about": lambda: T(
+            "A separate desktop for the remote user: its own pointer, focus and windows. The laptop "
+            "stays free for work. In the browser press the monitor name (eDP), then \"+ Add virtual "
+            "display\"; next time pick \"Desktop\" there.",
+            "Отдельный стол для удалённой работы: свои курсор, фокус и окна. За ноутбуком можно "
+            "работать одновременно. В браузере нажми имя монитора (eDP), затем «+ Add virtual "
+            "display»; в следующий раз выбери там «Desktop»."),
+    },
+    "screen": {
+        "args": ["up", "--direct", "--no-serve"],
+        "name": lambda: T("Laptop screen", "Экран ноутбука"),
+        "about": lambda: T(
+            "Shows and controls the same screen as on the laptop. One pointer for both. \"+ Add "
+            "virtual display\" adds a second monitor to this session.",
+            "Показывает тот же экран, что на ноутбуке, и управляет им. Курсор один на двоих. «+ Add "
+            "virtual display» добавляет к этой сессии второй монитор."),
+    },
+    "https": {
+        "args": ["up", "--desktop"],
+        "name": lambda: T("HTTPS, Tailscale only", "HTTPS, только Tailscale"),
+        "about": lambda: T(
+            "Independent desktop on an encrypted page. Not open to the home network, no token: every "
+            "device in your tailnet can connect. Turns on \"tailscale serve\" on port %d until you stop "
+            "the host." % HTTPS_PORT,
+            "Независимый стол на зашифрованной странице. Для домашней сети закрыт, токена нет: войти "
+            "может любое устройство твоего tailnet. До остановки хоста включает «tailscale serve» на "
+            "порту %d." % HTTPS_PORT),
+    },
+}
+
+
+# ---------- system ----------
+
+def run(*argv, timeout=6):
+    """Return (exit code, output). Never raises for a missing or slow program."""
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=timeout, text=True, errors="replace")
+        return p.returncode, p.stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return -1, str(e)
+
+
+def show(unit, *props):
+    _, out = run("systemctl", "--user", "show", unit + ".service", "-p", ",".join(props))
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def journal(*match, lines=60):
+    _, out = run("journalctl", "--user", "--no-pager", "-q", "-o", "cat", "-n", str(lines), *match)
+    return [l for l in out.splitlines() if l.strip()]
+
+
+def home_ip():
+    """Address in the local network: the main route, not the VPN that overrides it."""
+    code, out = run("ip", "-j", "route", "show", "table", "main", "default")
+    try:
+        routes = sorted(json.loads(out), key=lambda r: r.get("metric", 0)) if code == 0 else []
+        return next((r["prefsrc"] for r in routes if r.get("prefsrc")), None)
+    except (ValueError, AttributeError):
+        return None
+
+
+def tailscale():
+    code, out = run("tailscale", "status", "--json")
+    try:
+        d = json.loads(out) if code == 0 else {}
+    except ValueError:
+        d = {}
+    me = d.get("Self") or {}
+    return {
+        "up": d.get("BackendState") == "Running",
+        "ip": next((i for i in me.get("TailscaleIPs") or [] if ":" not in i), None),
+        "dns": (me.get("DNSName") or "").rstrip("."),
+        "certs": bool(d.get("CertDomains")),
+    }
+
+
+def port_busy():
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", PORT)) == 0
+
+
+def mode_of(exec_start):
+    if "--direct" not in exec_start:
+        return "https"
+    return "desktop" if "--desktop" in exec_start else "screen"
+
+
+def viewers(token):
+    req = urllib.request.Request("http://127.0.0.1:%d/api/status" % PORT)
+    if token:
+        req.add_header("Cookie", "tr_auth=" + token)
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2) as r:
+            return int(json.load(r).get("connections", 0))
+    except (OSError, ValueError):
+        return None
+
+
+def collect():
+    """Everything the screen shows. Runs in a background thread."""
+    st = {"built": os.access(BIN, os.X_OK)}
+    u = show(UNIT, "ActiveState", "ExecStart", "InvocationID", "ActiveEnterTimestampMonotonic")
+    st["state"] = u.get("ActiveState", "unknown")
+    st["running"] = st["state"] in ("active", "activating", "reloading")
+    st["ts"] = tailscale()
+    st["lan"] = home_ip()
+    st["mode"] = st["token"] = st["viewers"] = None
+    st["foreign"] = False
+    if st["running"]:
+        st["mode"] = mode_of(u.get("ExecStart", ""))
+        since = int(u.get("ActiveEnterTimestampMonotonic") or 0)
+        st["uptime"] = max(0, time.monotonic() - since / 1e6) if since else 0
+        for line in journal("_SYSTEMD_INVOCATION_ID=" + u.get("InvocationID", ""), lines=400):
+            m = re.match(r"\s*Auth Token:\s*(\S+)", line)
+            if m:
+                st["token"] = m.group(1)
+        st["viewers"] = viewers(st["token"])
+    else:
+        st["foreign"] = port_busy()
+    st["desktop"] = None
+    if st["built"]:
+        m = re.search(r"running on (\S+)", run(BIN, "desktop", "status")[1])
+        st["desktop"] = m.group(1) if m else None
+    _, env = run("systemctl", "--user", "show-environment")
+    st["session"] = bool(re.search(r"^DISPLAY=.", env, re.M))
+    return st
+
+
+def links(st):
+    if not st["running"]:
+        return []
+    ts, out = st["ts"], []
+    if st["mode"] == "https":
+        if ts["dns"]:
+            out.append((T("Through Tailscale", "Через Tailscale"),
+                        "https://%s:%d/" % (ts["dns"], HTTPS_PORT)))
+        return out
+    if not st["token"]:
+        return []
+    for title, ip in ((T("Through Tailscale", "Через Tailscale"), ts["ip"] if ts["up"] else None),
+                      (T("Home network", "Домашняя сеть"), st["lan"])):
+        if ip:
+            out.append((title, "http://%s:%d/?token=%s" % (ip, PORT, st["token"])))
+    return out
+
+
+def start(mode):
+    """Returns an error text, or None."""
+    begin = int(time.time())
+    code, out = run("systemd-run", "--user", "--quiet", "--collect", "--unit=" + UNIT,
+                    "--working-directory=" + ROOT, BIN, *MODES[mode]["args"], timeout=15)
+    if code != 0:
+        return out.strip() or T("systemd-run failed", "systemd-run не сработал")
+    for _ in range(40):
+        time.sleep(0.25)
+        if show(UNIT, "ActiveState").get("ActiveState") != "active":
+            break
+        if port_busy():
+            return None
+    tail = journal("-u", UNIT, "--since=@%d" % begin, lines=6)
+    return "\n".join([T("The host did not start:", "Хост не запустился:")] + tail)
+
+
+def stop():
+    code, out = run("systemctl", "--user", "stop", UNIT + ".service", timeout=100)
+    return None if code == 0 else out.strip()
+
+
+def close_desktop():
+    code, out = run(BIN, "desktop", "stop", timeout=25)
+    return None if code == 0 else out.strip()
+
+
+# ---------- screen ----------
+
+# The same keys work when the keyboard is in the Russian layout.
+RU_KEYS = dict(zip("йдолнтке", "qljkyntr"))
+
+
+class App:
+    def __init__(self, scr):
+        self.scr = scr
+        self.sel = None            # id of the selected item: the list changes with the state
+        self.note = ""
+        self.st = None
+        self.wake = threading.Event()
+        self.lock = threading.Lock()
+        self.version = 0           # results collected before an action are dropped
+        curses.curs_set(0)
+        self.color = curses.has_colors()
+        if self.color:
+            curses.use_default_colors()
+            for i, c in enumerate((curses.COLOR_GREEN, curses.COLOR_YELLOW, curses.COLOR_RED,
+                                   curses.COLOR_CYAN), 1):
+                curses.init_pair(i, c, -1)
+            curses.init_pair(5, curses.COLOR_WHITE, curses.COLOR_BLACK)
+        scr.keypad(True)
+        scr.timeout(300)
+        threading.Thread(target=self.poll, daemon=True).start()
+
+    def pair(self, n):
+        return curses.color_pair(n) if self.color else 0
+
+    def poll(self):
+        while True:
+            self.wake.clear()
+            version = self.version
+            try:
+                st = collect()
+            except Exception as e:  # keep the menu alive, and say what is wrong
+                st = None
+                self.note = "%s: %s" % (type(e).__name__, e)
+            with self.lock:
+                if st and version == self.version:
+                    self.st = st
+            self.wake.wait(2.5)
+
+    # --- drawing ---
+
+    def put(self, y, x, text, attr=0):
+        h, w = self.scr.getmaxyx()
+        if 0 <= y < h and x < w - 1:
+            try:
+                self.scr.addnstr(y, x, text, w - x - 1, attr)
+            except curses.error:
+                pass
+
+    def para(self, y, text, attr=0, x=1):
+        """Wrapped text. Long words such as links are split, never cut off."""
+        w = max(10, self.scr.getmaxyx()[1] - x - 1)
+        for part in text.split("\n"):
+            for line in textwrap.wrap(part, w, break_on_hyphens=False) or [""]:
+                self.put(y, x, line, attr)
+                y += 1
+        return y
+
+    def items(self, st):
+        out = []
+        for mid, m in MODES.items():
+            if st["running"] and st["mode"] == mid:
+                continue
+            name = m["name"]()
+            label = (T("Switch to: ", "Перейти: ") if st["running"] else T("Start: ", "Запустить: ")) + name
+            why = None
+            if not st["built"]:
+                why = T("The program is not built, see linux/X11.md.", "Программа не собрана, см. linux/X11.md.")
+            elif st["foreign"]:
+                why = T("Port %d is in use: the host was started without this menu. Stop it there (Ctrl+C) first.",
+                        "Порт %d занят: хост запущен не из этого меню. Сначала останови его там (Ctrl+C).") % PORT
+            elif mid == "https" and not st["ts"]["certs"]:
+                why = T("HTTPS certificates are off. Turn them on at login.tailscale.com/admin/dns",
+                        "HTTPS-сертификаты выключены. Включить: login.tailscale.com/admin/dns")
+            elif mid != "screen" and not shutil.which("Xvnc"):
+                why = T("Needs the package tigervnc.", "Нужен пакет tigervnc.")
+            elif not st["session"]:
+                why = T("Log in to i3 on the laptop first.", "Сначала войди в i3 на ноутбуке.")
+            out.append(("mode:" + mid, label, why or m["about"](), why is None))
+        if st["running"]:
+            out.insert(0, ("qr", T("QR code for the phone", "QR-код для телефона"),
+                           T("Scan it with the camera to open the link.", "Наведи камеру, чтобы открыть ссылку."),
+                           bool(links(st))))
+            out.append(("stop", T("Stop the host", "Остановить хост"),
+                        T("Closes access. The independent desktop and its programs keep running.",
+                          "Закрывает доступ. Независимый стол и его программы продолжат работать."), True))
+        if st["desktop"]:
+            out.append(("close", T("Close the independent desktop", "Закрыть независимый стол"),
+                        T("Ends every program in it. Save your work first.",
+                          "Завершит все программы в нём. Сначала сохрани работу."), True))
+        out.append(("log", T("Log", "Журнал"), T("Last messages of the host.", "Последние сообщения хоста."), True))
+        out.append(("lang", "Русский" if LANG == "en" else "English",
+                    T("Change the language of this menu.", "Сменить язык меню."), True))
+        out.append(("quit", T("Quit", "Выход"),
+                    T("The host keeps running.", "Хост продолжит работать.") if st["running"] else "", True))
+        return out
+
+    def header(self, st):
+        y = 0
+        self.put(y, 1, "TailRemote", curses.A_BOLD)
+        y += 1
+        if st["running"]:
+            n = int(st["uptime"]) // 60
+            up = T("%d h %02d min", "%d ч %02d мин") % (n // 60, n % 60) if n >= 60 else T("%d min", "%d мин") % n
+            y = self.para(y, "● " + T("Running", "Работает") + ": " + MODES[st["mode"]]["name"]() + ", " + up,
+                          self.pair(1) | curses.A_BOLD)
+        elif st["state"] == "deactivating":
+            y = self.para(y, "● " + T("Stopping…", "Останавливается…"), self.pair(2))
+        elif st["foreign"]:
+            y = self.para(y, "● " + T("Port %d is in use by another start", "Порт %d занят другим запуском") % PORT, self.pair(2))
+        else:
+            y = self.para(y, "○ " + T("Stopped", "Остановлен"), curses.A_BOLD)
+        facts = []
+        if st["viewers"] is not None:
+            facts.append(T("Connected viewers: %d", "Подключено клиентов: %d") % st["viewers"])
+        if st["desktop"]:
+            facts.append(T("Independent desktop is open", "Независимый стол открыт"))
+        for f in facts:
+            y = self.para(y, f)
+        if not st["ts"]["up"]:
+            y = self.para(y, T("Tailscale is not connected", "Tailscale не подключён"), self.pair(2))
+        for title, url in links(st):
+            y = self.para(y, title + ":", curses.A_DIM)
+            y = self.para(y, url, self.pair(4) | curses.A_BOLD)
+        return y
+
+    def draw(self):
+        with self.lock:
+            st = self.st
+        self.scr.erase()
+        h, w = self.scr.getmaxyx()
+        if st is None:
+            self.put(0, 1, "TailRemote", curses.A_BOLD)
+            self.para(1, self.note or T("Checking…", "Проверяю…"))
+            self.scr.refresh()
+            return None, []
+        y = self.header(st) + 1
+        items = self.items(st)
+        ids = [i[0] for i in items]
+        if self.sel not in ids:
+            self.sel = next((i[0] for i in items if i[3]), ids[-1])
+        cur = ids.index(self.sel)
+        # On a low terminal the list scrolls, so that the selected item is always visible.
+        room = max(1, min(len(items), h - y - 1))
+        top = min(max(0, cur - room + 1), len(items) - room)
+        for n in range(top, top + room):
+            _, label, _, ok = items[n]
+            attr = curses.A_REVERSE if n == cur else 0
+            if not ok:
+                attr |= curses.A_DIM
+            self.put(y, 1, (" %d  %s " % (n + 1, label)).ljust(min(w - 3, 46)), attr)
+            y += 1
+        y += 1
+        y = self.para(y, items[cur][2], curses.A_DIM if items[cur][3] else self.pair(2)) + 1
+        if self.note:
+            y = self.para(y, self.note, self.pair(3))
+        keys = T("↑↓ or number, Enter: choose   q: quit", "↑↓ или цифра, Enter: выбрать   q: выход")
+        if y < h - 1:
+            self.put(h - 1, 1, keys, curses.A_DIM)
+        self.scr.refresh()
+        return st, items
+
+    def key(self):
+        try:
+            k = self.scr.get_wch()
+        except curses.error:
+            return None
+        if isinstance(k, str):
+            k = RU_KEYS.get(k.lower(), k.lower())
+        return k
+
+    def page(self, lines, attr=0, wrap=True):
+        """Full-screen text with scrolling; shows the end first. Returns the key that closed it."""
+        pos = None
+        while True:
+            h, w = self.scr.getmaxyx()
+            view = []
+            for l in lines:
+                view += (textwrap.wrap(l, max(10, w - 3)) or [""]) if wrap else [l]
+            last = max(0, len(view) - (h - 1))
+            pos = last if pos is None else min(max(0, pos), last)
+            self.scr.erase()
+            for i, l in enumerate(view[pos:pos + h - 1]):
+                self.put(i, 1, l, attr)
+            self.put(h - 1, 1, T("Enter: back", "Enter: назад") +
+                     ("   ↑↓" if last else ""), curses.A_DIM)
+            self.scr.refresh()
+            k = self.key()
+            if k in (curses.KEY_UP, "k"):
+                pos -= 1
+            elif k in (curses.KEY_DOWN, "j"):
+                pos += 1
+            elif k == curses.KEY_PPAGE:
+                pos -= h - 2
+            elif k in (curses.KEY_NPAGE, " "):
+                pos += h - 2
+            elif k is not None and k != curses.KEY_RESIZE:
+                return k
+
+    def confirm(self, text):
+        while True:
+            self.scr.erase()
+            y = self.para(1, text, curses.A_BOLD)
+            self.para(y + 1, T("y: yes    n: no", "y (н): да    n (т): нет"))
+            self.scr.refresh()
+            k = self.key()
+            if k == "y":
+                return True
+            if k in ("n", "q", "\x1b", "\n", "\r", curses.KEY_ENTER):
+                return False
+
+    def busy(self, text, func, *args):
+        self.scr.erase()
+        self.para(1, text, curses.A_BOLD)
+        self.scr.refresh()
+        self.version += 1
+        err = func(*args)
+        st = collect()
+        with self.lock:
+            self.version += 1
+            self.st = st
+        curses.flushinp()
+        return err
+
+    def qr(self, st):
+        options, n = links(st), 0
+        if not shutil.which("qrencode"):
+            self.note = T("Needs the package qrencode.", "Нужен пакет qrencode.")
+            return
+        while options:
+            title, url = options[n]
+            code = run("qrencode", "-t", "UTF8", "-m", "2", url)[1].splitlines()
+            h, w = self.scr.getmaxyx()
+            self.scr.erase()
+            if len(code) + 2 > h or len(code[0]) + 2 > w:
+                self.para(0, T("The window is too small for the QR code (needs %d×%d).",
+                               "Окно мало для QR-кода (нужно %d×%d).") % (len(code[0]) + 2, len(code) + 2), self.pair(2))
+                self.para(3, url)
+            else:
+                self.put(0, 1, title, curses.A_BOLD)
+                for i, l in enumerate(code):
+                    self.put(i + 1, 1, l, self.pair(5) | curses.A_BOLD)
+            hint = T("Enter: back", "Enter: назад")
+            if len(options) > 1:
+                hint += T("   n: other address", "   n: другой адрес")
+            self.put(h - 1, 1, hint, curses.A_DIM)
+            self.scr.refresh()
+            k = self.key()
+            if k == "n":
+                n = (n + 1) % len(options)
+            elif k is not None and k != curses.KEY_RESIZE:
+                return
+
+    # --- actions ---
+
+    def act(self, st, item):
+        global LANG
+        iid, _, text, ok = item
+        self.note = ""
+        if not ok:
+            self.note = text
+            return True
+        if iid == "quit":
+            return False
+        if iid == "lang":
+            LANG = "ru" if LANG == "en" else "en"
+            save_lang()
+        elif iid == "qr":
+            self.qr(st)
+        elif iid == "log":
+            self.page(journal("-u", UNIT, lines=200) or [T("The log is empty.", "Журнал пуст.")])
+        elif iid == "stop":
+            if not st["viewers"] or self.confirm(
+                    T("A viewer is connected. Stop the host?", "Клиент подключён. Остановить хост?")):
+                self.note = self.busy(T("Stopping…", "Останавливаю…"), stop) or ""
+        elif iid == "close":
+            if self.confirm(T("Close the independent desktop and every program in it? Close Emacs windows "
+                              "there first: the Emacs daemon can crash with them.",
+                              "Закрыть независимый стол и все программы в нём? Окна Emacs закрой в нём "
+                              "заранее: вместе с ними может упасть демон Emacs.")):
+                self.note = self.busy(T("Closing…", "Закрываю…"), close_desktop) or ""
+        elif iid.startswith("mode:"):
+            mode = iid[5:]
+            if mode == "https" and not self.confirm(
+                    T("This turns on \"tailscale serve\" on port %d until you stop the host. Continue?",
+                      "До остановки хоста включится «tailscale serve» на порту %d. Продолжить?") % HTTPS_PORT):
+                return True
+            if st["running"]:
+                if st["viewers"] and not self.confirm(
+                        T("A viewer is connected and will be disconnected. Continue?",
+                          "Клиент подключён, его отключит. Продолжить?")):
+                    return True
+                err = self.busy(T("Stopping…", "Останавливаю…"), stop)
+                if err:
+                    self.note = err
+                    return True
+            self.note = self.busy(T("Starting…", "Запускаю…"), start, mode) or ""
+            self.sel = None
+        return True
+
+    def loop(self):
+        while True:
+            st, items = self.draw()
+            k = self.key()
+            if k is None or k == curses.KEY_RESIZE:
+                continue
+            if k in ("q", "\x1b"):
+                return
+            if not items:
+                continue
+            cur = next((n for n, i in enumerate(items) if i[0] == self.sel), 0)
+            if k in (curses.KEY_UP, "k"):
+                self.sel = items[(cur - 1) % len(items)][0]
+            elif k in (curses.KEY_DOWN, "j"):
+                self.sel = items[(cur + 1) % len(items)][0]
+            elif isinstance(k, str) and k.isdigit() and 1 <= int(k) <= len(items):
+                self.sel = items[int(k) - 1][0]  # only selects: Enter starts it
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                if not self.act(st, items[cur]):
+                    return
+                self.wake.set()
+
+
+def load_lang():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            lang = json.load(f).get("lang")
+        if lang in ("en", "ru"):
+            return lang
+    except (OSError, ValueError, AttributeError):
+        pass
+    env = next((os.environ[v] for v in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(v)), "")
+    return "ru" if env.startswith("ru") else "en"
+
+
+def save_lang():
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG, "w", encoding="utf-8") as f:
+            json.dump({"lang": LANG}, f)
+    except OSError:
+        pass
+
+
+def main():
+    global LANG
+    if len(sys.argv) > 1:
+        print(__doc__.strip() + "\n\nUsage: tailremote-tui")
+        return 0 if sys.argv[1] in ("-h", "--help") else 2
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("tailremote-tui needs a terminal. Over SSH use: ssh -t HOST tailremote-tui", file=sys.stderr)
+        return 1
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass
+    LANG = load_lang()
+    # SSH sessions may have none of these.
+    os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    os.environ.setdefault("ESCDELAY", "50")
+    os.environ["PATH"] = os.environ.get("PATH", "") + ":/usr/local/bin:/usr/bin:/bin"
+    try:
+        curses.setupterm()
+    except curses.error:
+        os.environ["TERM"] = "xterm-256color"  # the terminal of the client is unknown here
+    try:
+        curses.wrapper(lambda scr: App(scr).loop())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
