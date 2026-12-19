@@ -10,7 +10,7 @@
 
 [Platz 1 im Benchmark gegen 8 Remote-Desktop-Apps →](https://tailremote.com/blog/fastest-remote-desktop-benchmark) &nbsp;·&nbsp; [Mac-Benchmark →](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)
 
-**[Website](https://tailremote.com/de)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/de/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[Unterstützen](https://buymeacoffee.com/lewisorton)**
+**[Website](https://tailremote.com/de)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/de/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -153,19 +153,13 @@ TailRemote ist ein **meinungsstarkes Open-Source-Projekt** (ohne externe Code-Be
 
 <br />
 
-## Unterstützen
-
-Wenn TailRemote dir ein kostenpflichtiges Remote-Desktop-Abo erspart hat, unterstütze gerne die Weiterentwicklung:
-
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
-
 ---
 
 <div align="center">
 
 <sub>
 Lizenziert unter <a href="../../LICENSE">AGPL-3.0</a> · <a href="../../SECURITY.md">Sicherheit</a> · <a href="../../THIRD_PARTY_LICENSES.md">Drittanbieter-Lizenzen</a><br />
-Entwickelt von <a href="https://lewiso.com/about">Lewis Orton</a> · <a href="https://buymeacoffee.com/lewisorton">Unterstützen</a>
+Entwickelt von <a href="https://lewiso.com/about">Lewis Orton</a>
 </sub>
 
 </div>

@@ -1,3 +1,10 @@
+> [!NOTE]
+> **This is an unofficial, modified version of [TailRemote](https://github.com/LewisOrton/tailremote) by Lewis Orton.** It is not affiliated with or endorsed by the original author.
+>
+> Changed since December 2026, based on upstream v2.2.0: an X11 backend for the Linux host (i3, Openbox, XFCE and others), virtual displays and an independent desktop on X11, a terminal menu, and a `--tailnet` mode. See [linux/X11.md](linux/X11.md) for the build steps and details.
+>
+> The rest of this README comes from the original project: its downloads, benchmarks, website and contribution policy are upstream's, and the download links do not include the X11 backend. The license is the same, [AGPL-3.0](LICENSE).
+
 <div align="center">
 
 <br />
@@ -10,7 +17,7 @@
 
 [Benchmarked #1 against 8 major remote desktop apps →](https://tailremote.com/blog/fastest-remote-desktop-benchmark) &nbsp;·&nbsp; [Mac Benchmark →](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)
 
-**[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)** &nbsp;·&nbsp; **[Support](https://buymeacoffee.com/lewisorton)**
+**[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)**
 
 <sub>
 <b>English</b> ·
@@ -250,19 +257,13 @@ TailRemote is an **opinionated, open-source** (not open-contribution) project ma
 
 <br />
 
-## Support
-
-If TailRemote replaced a paid remote desktop subscription or saved you a headache, consider supporting ongoing development:
-
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
-
 ---
 
 <div align="center">
 
 <sub>
 Licensed under <a href="LICENSE">AGPL-3.0</a> · <a href="SECURITY.md">Security</a> · <a href="THIRD_PARTY_LICENSES.md">Third-Party Licenses</a><br />
-Built by <a href="https://lewiso.com/about">Lewis Orton</a> · <a href="https://x.com/mumblinglewis">X (@mumblinglewis)</a> · <a href="https://buymeacoffee.com/lewisorton">Support</a>
+Built by <a href="https://lewiso.com/about">Lewis Orton</a> · <a href="https://x.com/mumblinglewis">X (@mumblinglewis)</a>
 </sub>
 
 </div>

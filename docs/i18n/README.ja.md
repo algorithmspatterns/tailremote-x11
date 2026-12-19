@@ -10,7 +10,7 @@
 
 [主要9製品ベンチマーク1位 →](https://tailremote.com/blog/fastest-remote-desktop-benchmark) &nbsp;·&nbsp; [Mac ベンチマーク →](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)
 
-**[ウェブサイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[サポート](https://buymeacoffee.com/lewisorton)**
+**[ウェブサイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -153,19 +153,13 @@ TailRemote は明確な設計方針のもとクリーンルーム方式で開発
 
 <br />
 
-## サポート
-
-TailRemote が有料リモートデスクトップの代わりになったり日々の作業に役立ったら、今後の開発を応援していただけると嬉しいです：
-
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
-
 ---
 
 <div align="center">
 
 <sub>
 <a href="../../LICENSE">AGPL-3.0</a> ライセンス · <a href="../../SECURITY.md">セキュリティ</a> · <a href="../../THIRD_PARTY_LICENSES.md">サードパーティライセンス</a><br />
-Built by <a href="https://lewiso.com/about">Lewis Orton</a> · <a href="https://buymeacoffee.com/lewisorton">サポート</a>
+Built by <a href="https://lewiso.com/about">Lewis Orton</a>
 </sub>
 
 </div>

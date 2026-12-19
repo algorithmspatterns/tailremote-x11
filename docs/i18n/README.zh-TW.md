@@ -10,7 +10,7 @@
 
 [9 款主流遠端桌面實測第一 →](https://tailremote.com/blog/fastest-remote-desktop-benchmark) &nbsp;·&nbsp; [Mac 效能實測 →](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)
 
-**[官方網站](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[贊助支持](https://buymeacoffee.com/lewisorton)**
+**[官方網站](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -153,19 +153,13 @@ TailRemote 是一個**有主見的開源（非開放貢獻）專案**，程式�
 
 <br />
 
-## 贊助支持
-
-如果 TailRemote 幫你省下了遠端桌面訂閱費或解決了麻煩，歡迎請作者喝杯咖啡，支持後續開發：
-
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
-
 ---
 
 <div align="center">
 
 <sub>
 依 <a href="../../LICENSE">AGPL-3.0</a> 授權開源 · <a href="../../SECURITY.md">安全性</a> · <a href="../../THIRD_PARTY_LICENSES.md">第三方授權</a><br />
-由 <a href="https://lewiso.com/about">Lewis Orton</a> 打造 · <a href="https://buymeacoffee.com/lewisorton">贊助支持</a>
+由 <a href="https://lewiso.com/about">Lewis Orton</a> 打造
 </sub>
 
 </div>
