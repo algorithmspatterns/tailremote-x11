@@ -5,6 +5,9 @@
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
 #include "tr_tailscale.h"
+#ifdef TAILREMOTE_X11
+#include "x11/tr_x11_desktop.h"
+#endif
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -66,6 +69,10 @@ static void print_help(void) {
         "  tailremote                  Open the native Wayland Hub UI (or 'up' when headless)\n"
         "  tailremote panel [options]  Open the native Wayland / Omarchy Hub UI\n"
         "  tailremote up [options]     Start the TailRemote host server\n"
+#ifdef TAILREMOTE_X11
+        "  tailremote desktop status   Show whether the independent desktop is running\n"
+        "  tailremote desktop stop     Close the independent desktop and its programs\n"
+#endif
         "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
@@ -79,6 +86,9 @@ static void print_help(void) {
         "  --https-port <N>            Tailscale Serve HTTPS port (default: 7443)\n"
         "  --web-dir <DIR>             Path to web/ static assets\n"
         "  --headless                  Create a headless Hyprland output if no display exists\n"
+#ifdef TAILREMOTE_X11
+        "  --desktop                   'Add virtual display' opens an independent desktop (Xvnc)\n"
+#endif
         "  --direct                    Direct Network mode (0.0.0.0 + session token auth)\n"
         "  --token <TOKEN>             Custom token for --direct mode\n"
         "  --no-serve                  Do not run 'tailscale serve --bg'\n"
@@ -570,6 +580,10 @@ static int cmd_up(int argc, char **argv) {
             cfg.web_dir = argv[++i];
         } else if (strcmp(argv[i], "--headless") == 0) {
             cfg.headless = true;
+#ifdef TAILREMOTE_X11
+        } else if (strcmp(argv[i], "--desktop") == 0) {
+            tr_x11_desktop_enable(true);
+#endif
         } else if (strcmp(argv[i], "--direct") == 0) {
             cfg.direct_mode = true;
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
@@ -728,6 +742,11 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "up") == 0) {
         return cmd_up(argc - 2, argv + 2);
     }
+#ifdef TAILREMOTE_X11
+    if (strcmp(argv[1], "desktop") == 0) {
+        return tr_x11_desktop_cmd(argc - 2, argv + 2);
+    }
+#endif
     fprintf(stderr, "Unknown command: %s\n\n", argv[1]);
     print_help();
     return 1;

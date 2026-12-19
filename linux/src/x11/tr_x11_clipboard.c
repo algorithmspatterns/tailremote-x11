@@ -7,6 +7,8 @@
 #endif
 #include "tr_input.h"
 #include "tr_proc.h"
+#include "tr_x11_common.h"
+#include "tr_x11_desktop.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +18,15 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/* Each X server has its own clipboard: use the one the remote user works in. */
+static bool clipboard_display(char *out, size_t cap) {
+    if (tr_x11_last_target_is_desktop() && tr_x11_desktop_enabled()) return tr_x11_desktop_display(out, cap);
+    const char *d = getenv("DISPLAY");
+    if (!d || !d[0]) return false;
+    snprintf(out, cap, "%s", d);
+    return true;
+}
 
 /* Map MIME names used by the host to X selection targets. */
 static const char *mime_to_target(const char *mime) {
@@ -29,7 +40,9 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     *data_out = NULL;
     *len_out = 0;
     if (!tr_proc_find_in_path("xclip")) return -1;
-    const char *argv[] = {"xclip", "-o", "-selection", "clipboard", "-t", "UTF8_STRING", NULL};
+    char disp[128];
+    if (!clipboard_display(disp, sizeof(disp))) return -1;
+    const char *argv[] = {"xclip", "-display", disp, "-o", "-selection", "clipboard", "-t", "UTF8_STRING", NULL};
     char *buf = NULL;
     size_t len = 0;
     int code = -1;
@@ -47,6 +60,8 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     if (!data && len) return -1;
     if (!tr_proc_find_in_path("xclip")) return -1;
     const char *target = mime_to_target(mime);
+    char disp[128];
+    if (!clipboard_display(disp, sizeof(disp))) return -1;
 
     int pfd[2];
     if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
@@ -64,7 +79,7 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
             dup2(devnull, STDERR_FILENO);
         }
         tr_proc_close_fds_from(3);
-        execlp("xclip", "xclip", "-i", "-selection", "clipboard", "-t", target, (char *)NULL);
+        execlp("xclip", "xclip", "-display", disp, "-i", "-selection", "clipboard", "-t", target, (char *)NULL);
         _exit(127);
     }
     close(pfd[0]);

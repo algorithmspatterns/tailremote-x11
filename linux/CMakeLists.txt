@@ -134,6 +134,7 @@ if(TAILREMOTE_X11)
     src/x11/tr_x11_capture.c
     src/x11/tr_x11_input.c
     src/x11/tr_x11_clipboard.c
+    src/x11/tr_x11_desktop.c
     src/x11/tr_x11_stubs.c
   )
 else()

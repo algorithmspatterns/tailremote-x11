@@ -271,6 +271,8 @@ export function installPanels({
           remove.setAttribute('aria-label', t('panel.removeVirtual'));
           remove.append(rowIconSvg('M4.5 4.5l7 7M11.5 4.5l-7 7'));
           remove.onclick = async () => {
+            // Linux X11 host: this one is a whole desktop session, not just a monitor.
+            if (d.id === 'DESKTOP' && !confirm('Close the desktop and all programs running in it?')) return;
             clearDisplayError();
             remove.disabled = true;
             const removalGeneration = getSelectionGeneration();

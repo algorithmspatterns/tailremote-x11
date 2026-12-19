@@ -19,6 +19,7 @@
 #endif
 #include "tr_capture.h"
 #include "tr_x11_common.h"
+#include "tr_x11_desktop.h"
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -40,6 +41,9 @@
 #define TR_FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 #define TR_DRM_FORMAT_XRGB8888 TR_FOURCC('X', 'R', '2', '4')
+
+/* Scale of the TAILREMOTE monitor * 100: X11 has nowhere to store it. */
+static atomic_int g_vdisp_scale = 100;
 
 #define TR_SETTLE_STEPS 6
 static const int k_settle_intervals_ms[TR_SETTLE_STEPS] = {35, 50, 70, 95, 120, 150};
@@ -114,6 +118,7 @@ int tr_x11_list_displays_dpy(Display *dpy, tr_display_t *out, int max_out) {
             d->scale = 1.0f;
             d->primary = mons[i].primary ? true : false;
             d->headless = strcmp(d->id, "TAILREMOTE") == 0;
+            if (d->headless) d->scale = (float)atomic_load(&g_vdisp_scale) / 100.0f;
             d->primary = d->primary && !d->headless;
             d->refresh_hz = 60;
             if (res && mons[i].noutput > 0) {
@@ -143,11 +148,15 @@ int tr_x11_list_displays_dpy(Display *dpy, tr_display_t *out, int max_out) {
     }
     bool any_primary = false;
     for (int i = 0; i < count; i++) any_primary |= out[i].primary;
-    if (!any_primary) out[0].primary = true;
+    int first_real = 0;
+    while (first_real < count - 1 && out[first_real].headless) first_real++;
+    if (!any_primary) out[first_real].primary = true;
     return count;
 }
 
 bool tr_x11_resolve_display(Display *dpy, const char *display_id, tr_display_t *out) {
+    /* Never fall back from the desktop to the user's own screen. */
+    if (tr_x11_is_desktop_id(display_id)) return tr_x11_desktop_geometry(dpy, out);
     tr_display_t list[16];
     int n = tr_x11_list_displays_dpy(dpy, list, 16);
     if (n <= 0) return false;
@@ -168,10 +177,21 @@ bool tr_x11_resolve_display(Display *dpy, const char *display_id, tr_display_t *
 }
 
 int tr_capture_list_displays(tr_display_t *out, int max_out) {
-    Display *dpy = XOpenDisplay(NULL);
-    if (!dpy) return -1;
-    int n = tr_x11_list_displays_dpy(dpy, out, max_out);
-    XCloseDisplay(dpy);
+    if (!out || max_out <= 0) return -1;
+    int n = -1;
+    Display *dpy = tr_x11_open(NULL, NULL);
+    if (dpy) {
+        n = tr_x11_list_displays_dpy(dpy, out, max_out);
+        XCloseDisplay(dpy);
+    }
+    int have = n > 0 ? n : 0;
+    if (tr_x11_desktop_enabled() && have < max_out) {
+        dpy = tr_x11_open(TR_X11_DESKTOP_ID, NULL);
+        if (dpy) {
+            if (tr_x11_desktop_geometry(dpy, &out[have])) n = have + 1;
+            XCloseDisplay(dpy);
+        }
+    }
     return n;
 }
 
@@ -226,14 +246,6 @@ static bool vdisp_exists(Display *dpy) {
     return found;
 }
 
-static int x_error_seen;
-static int (*x_prev_handler)(Display *, XErrorEvent *);
-static int x_error_trap(Display *dpy, XErrorEvent *ev) {
-    (void)dpy; (void)ev;
-    x_error_seen = 1;
-    return 0;
-}
-
 static void set_screen_size(Display *dpy, int w, int h) {
     int scr = DefaultScreen(dpy);
     int cur_w = DisplayWidth(dpy, scr), cur_h = DisplayHeight(dpy, scr);
@@ -249,20 +261,24 @@ static void set_screen_size(Display *dpy, int w, int h) {
 
 int tr_capture_ensure_headless(int width, int height, int fps, float scale,
                                char *out_name, size_t out_cap) {
-    (void)fps; (void)scale; /* X11 has one global DPI; refresh is our capture rate */
+    (void)fps; /* the refresh rate is our capture rate */
     if (out_name && out_cap) out_name[0] = '\0';
+    if (tr_x11_desktop_enabled()) {
+        if (tr_x11_desktop_ensure(width, height, scale) != 0) return -1;
+        if (out_name && out_cap) snprintf(out_name, out_cap, "%s", TR_X11_DESKTOP_ID);
+        return 0;
+    }
     if (width < 320 || height < 200 || width > 7680 || height > 4320) return -1;
     if (getenv("TAILREMOTE_X11_NO_VIRTUAL")) return -1;
-    Display *dpy = XOpenDisplay(NULL);
+    Display *dpy = tr_x11_open(NULL, NULL);
     if (!dpy) return -1;
     Window root = DefaultRootWindow(dpy);
     int smin_w, smin_h, smax_w, smax_h;
     XRRGetScreenSizeRange(dpy, root, &smin_w, &smin_h, &smax_w, &smax_h);
 
     XGrabServer(dpy); /* make delete+resize+create one step for other clients */
-    x_error_seen = 0;
     XSync(dpy, False);
-    x_prev_handler = XSetErrorHandler(x_error_trap);
+    unsigned errs = tr_x11_error_count();
 
     Atom name_atom = XInternAtom(dpy, TR_VDISP_NAME, False);
     if (vdisp_exists(dpy)) XRRDeleteMonitor(dpy, root, name_atom);
@@ -288,18 +304,18 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
             XRRSetMonitor(dpy, root, mi);
             XRRFreeMonitors(mi);
             XSync(dpy, False);
-            rc = x_error_seen ? -1 : 0;
+            rc = tr_x11_error_count() != errs ? -1 : 0;
         }
         if (rc != 0) set_screen_size(dpy, base_w, base_h); /* roll back */
     } else {
         fprintf(stderr, "[x11-vdisp] %dx%d does not fit max screen %dx%d\n", fb_w, fb_h, smax_w, smax_h);
     }
     XSync(dpy, False);
-    XSetErrorHandler(x_prev_handler);
     XUngrabServer(dpy);
     XSync(dpy, False);
     XCloseDisplay(dpy);
     if (rc == 0) {
+        atomic_store(&g_vdisp_scale, scale >= 1.0f && scale <= 4.0f ? (int)(scale * 100.0f + 0.5f) : 100);
         if (out_name && out_cap) snprintf(out_name, out_cap, "%s", TR_VDISP_NAME);
         fprintf(stderr, "[x11-vdisp] created %s %dx%d at +%d+0 (screen %dx%d)\n",
                 TR_VDISP_NAME, width, height, base_w, fb_w, fb_h);
@@ -308,8 +324,11 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
 }
 
 int tr_capture_remove_headless(const char *name) {
+    /* The host calls this when the last viewer leaves. The independent desktop keeps
+     * running with its programs; only tr_x11_desktop_stop() closes it. */
+    if (tr_x11_desktop_enabled() && name && strcmp(name, TR_X11_DESKTOP_ID) == 0) return 0;
     if (name && name[0] && !is_vdisp_name(name)) return -1;
-    Display *dpy = XOpenDisplay(NULL);
+    Display *dpy = tr_x11_open(NULL, NULL);
     if (!dpy) return -1;
     int rc = -1;
     if (vdisp_exists(dpy)) {
@@ -377,6 +396,7 @@ typedef struct {
     bool have_damage;
     bool have_xfixes;
     tr_display_t disp;
+    atomic_bool dead;    /* the X server went away */
 } x11cap_t;
 
 static void x11cap_release_image(x11cap_t *x) {
@@ -420,12 +440,14 @@ static bool x11cap_alloc_image(x11cap_t *x) {
         return false;
     }
     x->shm.readOnly = False;
-    if (!XShmAttach(x->dpy, &x->shm)) {
+    unsigned errs = tr_x11_error_count();
+    bool attached = XShmAttach(x->dpy, &x->shm) != 0;
+    XSync(x->dpy, False);
+    if (!attached || errs != tr_x11_error_count()) {
         shmctl(x->shm.shmid, IPC_RMID, NULL);
         x11cap_release_image(x);
         return false;
     }
-    XSync(x->dpy, False);
     /* Mark for deletion once the server has attached: freed when both sides detach. */
     shmctl(x->shm.shmid, IPC_RMID, NULL);
     x->shm_attached = true;
@@ -443,7 +465,7 @@ static bool x11cap_alloc_image(x11cap_t *x) {
 static bool x11cap_open(x11cap_t *x, const char *display_id) {
     memset(x, 0, sizeof(*x));
     x->shm.shmid = -1;
-    x->dpy = XOpenDisplay(NULL);
+    x->dpy = tr_x11_open(display_id, &x->dead);
     if (!x->dpy) {
         fprintf(stderr, "[x11-capture] cannot open X display (DISPLAY=%s)\n",
                 getenv("DISPLAY") ? getenv("DISPLAY") : "unset");
@@ -535,7 +557,7 @@ static void *capture_thread_main(void *arg) {
     bool have_frame = false;
     int last_cx = -1, last_cy = -1;
 
-    while (!atomic_load(&cap->stop_req)) {
+    while (!atomic_load(&cap->stop_req) && !atomic_load(&x.dead)) {
         int64_t now = mono_us();
         if (next_tick > now) {
             sleep_us(next_tick - now);
@@ -579,6 +601,8 @@ static void *capture_thread_main(void *arg) {
 
         if (dirty) {
             if (!XShmGetImage(x.dpy, x.root, x.img, x.disp.x, x.disp.y, AllPlanes)) {
+                /* Usually the screen shrank just now: read the geometry again. */
+                last_geom_check = 0;
                 sleep_us(50000);
                 continue;
             }
@@ -630,7 +654,7 @@ int tr_capture_start(tr_capture_t *cap) {
     if (!cap) return -1;
     if (cap->thread_started) return 0;
     /* Fail fast (and synchronously) if X is not reachable. */
-    Display *probe = XOpenDisplay(NULL);
+    Display *probe = tr_x11_open(cap->display_id, NULL);
     if (!probe) return -1;
     XCloseDisplay(probe);
     atomic_store(&cap->stop_req, false);

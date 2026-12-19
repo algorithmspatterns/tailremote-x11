@@ -12,6 +12,7 @@
 #endif
 #include "tr_input.h"
 #include "tr_x11_common.h"
+#include "tr_x11_desktop.h"
 #include "tr_x11_keycodes.h"
 
 #include <X11/Xlib.h>
@@ -24,10 +25,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 struct tr_input {
     pthread_mutex_t lock;
     Display *dpy;
+    atomic_bool dead;        /* the X server went away */
     bool xtest_ok;
     char display_id[64];
     tr_display_t disp;
@@ -40,6 +43,11 @@ struct tr_input {
 };
 
 static atomic_int g_idle_inhibit_count;
+static atomic_bool g_last_target_desktop;
+
+bool tr_x11_last_target_is_desktop(void) {
+    return atomic_load(&g_last_target_desktop);
+}
 
 bool tr_x11_idle_inhibit_active(void) {
     return atomic_load(&g_idle_inhibit_count) > 0;
@@ -70,6 +78,44 @@ static void refresh_display_locked(tr_input_t *in, bool force) {
     if (tr_x11_resolve_display(in->dpy, in->display_id, &d)) in->disp = d;
 }
 
+/*
+ * After a connection is lost, Xlib keeps that Display locked for the thread that saw the
+ * error: any call from another thread, even XCloseDisplay, waits forever. So a dead
+ * Display is only dropped: close its socket and leak the small structure.
+ */
+static void disconnect_locked(tr_input_t *in) {
+    if (in->dpy) {
+        if (atomic_load(&in->dead)) close(ConnectionNumber(in->dpy));
+        else XCloseDisplay(in->dpy);
+    }
+    in->dpy = NULL;
+    in->xtest_ok = false;
+}
+
+/* Connect to the X server that owns in->display_id. Held keys belong to the old server. */
+static void connect_locked(tr_input_t *in) {
+    disconnect_locked(in);
+    memset(in->held_keys, 0, sizeof(in->held_keys));
+    in->held_buttons = 0;
+    in->dpy = tr_x11_open(in->display_id, &in->dead);
+    if (!in->dpy) {
+        fprintf(stderr, "[x11-input] cannot open X display; input disabled\n");
+        return;
+    }
+    int ev, err, maj, min;
+    in->xtest_ok = XTestQueryExtension(in->dpy, &ev, &err, &maj, &min) ? true : false;
+    if (!in->xtest_ok) fprintf(stderr, "[x11-input] XTEST extension missing; input disabled\n");
+    refresh_display_locked(in, true);
+}
+
+/* Call before every injection: false if there is nowhere to send input. */
+static bool ready_locked(tr_input_t *in) {
+    if (in->dpy && atomic_load(&in->dead)) disconnect_locked(in);
+    if (!in->dpy || !in->xtest_ok) return false;
+    atomic_store(&g_last_target_desktop, tr_x11_is_desktop_id(in->display_id));
+    return true;
+}
+
 static double wheel_step_px(void) {
     static double step = 0.0;
     if (step <= 0.0) {
@@ -85,15 +131,8 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
     if (!in) return NULL;
     pthread_mutex_init(&in->lock, NULL);
     snprintf(in->display_id, sizeof(in->display_id), "%s", display_id ? display_id : "");
-    in->dpy = XOpenDisplay(NULL);
-    if (!in->dpy) {
-        fprintf(stderr, "[x11-input] cannot open X display; input disabled\n");
-        return in; /* keep a valid object so callers don't crash */
-    }
-    int ev, err, maj, min;
-    in->xtest_ok = XTestQueryExtension(in->dpy, &ev, &err, &maj, &min) ? true : false;
-    if (!in->xtest_ok) fprintf(stderr, "[x11-input] XTEST extension missing; input disabled\n");
-    refresh_display_locked(in, true);
+    connect_locked(in); /* on failure the object stays valid, so callers don't crash */
+    if (display_id) atomic_store(&g_last_target_desktop, tr_x11_is_desktop_id(display_id));
     return in;
 }
 
@@ -101,16 +140,8 @@ tr_input_t *tr_input_create(void) {
     return tr_input_create_for_display(NULL);
 }
 
-void tr_input_set_output(tr_input_t *in, const char *display_id) {
-    if (!in) return;
-    pthread_mutex_lock(&in->lock);
-    snprintf(in->display_id, sizeof(in->display_id), "%s", display_id ? display_id : "");
-    if (in->dpy) refresh_display_locked(in, true);
-    pthread_mutex_unlock(&in->lock);
-}
-
 static void release_all_locked(tr_input_t *in) {
-    if (!in->dpy || !in->xtest_ok) return;
+    if (!in->dpy || !in->xtest_ok || atomic_load(&in->dead)) return;
     for (unsigned k = 0; k < 256; k++) {
         if (bit_get(in->held_keys, k)) XTestFakeKeyEvent(in->dpy, k, False, CurrentTime);
     }
@@ -122,6 +153,18 @@ static void release_all_locked(tr_input_t *in) {
     XFlush(in->dpy);
 }
 
+void tr_input_set_output(tr_input_t *in, const char *display_id) {
+    if (!in) return;
+    pthread_mutex_lock(&in->lock);
+    bool other_server = tr_x11_is_desktop_id(display_id) != tr_x11_is_desktop_id(in->display_id);
+    if (other_server) release_all_locked(in); /* no key may stay pressed on the old server */
+    snprintf(in->display_id, sizeof(in->display_id), "%s", display_id ? display_id : "");
+    if (other_server || !in->dpy || atomic_load(&in->dead)) connect_locked(in);
+    else refresh_display_locked(in, true);
+    atomic_store(&g_last_target_desktop, tr_x11_is_desktop_id(in->display_id));
+    pthread_mutex_unlock(&in->lock);
+}
+
 void tr_input_destroy(tr_input_t *in) {
     if (!in) return;
     pthread_mutex_lock(&in->lock);
@@ -130,8 +173,7 @@ void tr_input_destroy(tr_input_t *in) {
         atomic_fetch_sub(&g_idle_inhibit_count, 1);
         in->idle_inhibit = false;
     }
-    if (in->dpy) XCloseDisplay(in->dpy);
-    in->dpy = NULL;
+    disconnect_locked(in);
     pthread_mutex_unlock(&in->lock);
     pthread_mutex_destroy(&in->lock);
     free(in);
@@ -144,7 +186,7 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     if (norm_y < 0.0) norm_y = 0.0;
     if (norm_y > 1.0) norm_y = 1.0;
     pthread_mutex_lock(&in->lock);
-    if (in->dpy && in->xtest_ok) {
+    if (ready_locked(in)) {
         refresh_display_locked(in, false);
         int w = in->disp.width > 0 ? in->disp.width : 1;
         int h = in->disp.height > 0 ? in->disp.height : 1;
@@ -173,7 +215,7 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
     unsigned b = dom_button_to_x(button_index);
     if (!b) return;
     pthread_mutex_lock(&in->lock);
-    if (in->dpy && in->xtest_ok) {
+    if (ready_locked(in)) {
         bool held = (in->held_buttons & (1u << b)) != 0;
         if (down != held) {
             XTestFakeButtonEvent(in->dpy, b, down ? True : False, CurrentTime);
@@ -203,7 +245,7 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dy > 10000.0) dy = 10000.0;
     const double step = wheel_step_px();
     pthread_mutex_lock(&in->lock);
-    if (in->dpy && in->xtest_ok) {
+    if (ready_locked(in)) {
         /* Reset the accumulator when the direction flips so reversals feel immediate. */
         if ((dy > 0) != (in->wheel_acc_y > 0) && in->wheel_acc_y != 0.0) in->wheel_acc_y = 0.0;
         if ((dx > 0) != (in->wheel_acc_x > 0) && in->wheel_acc_x != 0.0) in->wheel_acc_x = 0.0;
@@ -240,7 +282,7 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
     if (ev == 0 || ev + 8 > 255) return;
     unsigned kc = ev + 8;
     pthread_mutex_lock(&in->lock);
-    if (in->dpy && in->xtest_ok) {
+    if (ready_locked(in)) {
         bool held = bit_get(in->held_keys, kc);
         if (down && held) {
             /* Browser auto-repeat: X autorepeats held XTest keys itself, ignore. */
@@ -322,7 +364,7 @@ static void sleep_ms(int ms) {
 void tr_input_type_text(tr_input_t *in, const char *utf8) {
     if (!in || !utf8 || !utf8[0]) return;
     pthread_mutex_lock(&in->lock);
-    if (!in->dpy || !in->xtest_ok) {
+    if (!ready_locked(in)) {
         pthread_mutex_unlock(&in->lock);
         return;
     }
@@ -392,7 +434,7 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
     if (active != in->idle_inhibit) {
         in->idle_inhibit = active;
         atomic_fetch_add(&g_idle_inhibit_count, active ? 1 : -1);
-        if (active && in->dpy) {
+        if (active && in->dpy && !atomic_load(&in->dead)) {
             XResetScreenSaver(in->dpy);
             XFlush(in->dpy);
         }

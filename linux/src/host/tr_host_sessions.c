@@ -1,4 +1,7 @@
 #include "tr_host_internal.h"
+#ifdef TAILREMOTE_X11
+#include "x11/tr_x11_desktop.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -423,6 +426,10 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
     if (strcmp(req->method, "DELETE") == 0 && strncmp(req->path, "/api/displays/", 14) == 0) {
         const char *id = req->path + 14;
         pthread_mutex_lock(&host->vdisp_mu);
+#ifdef TAILREMOTE_X11
+        /* An explicit removal closes the independent desktop; a viewer that leaves does not. */
+        if (tr_x11_is_desktop_id(id)) (void)tr_x11_desktop_stop();
+#endif
         if (tr_capture_remove_headless(id) != 0) {
             pthread_mutex_unlock(&host->vdisp_mu);
             tailhttp_send_error(conn, 404, "Virtual display not found.", NULL, false);
