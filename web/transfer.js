@@ -648,6 +648,19 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     }
   });
 
+  // Requests from the desktop viewer app (viewer-macos), which cannot call this module.
+  window.addEventListener('tailremote:upload', async ({ detail }) => {
+    if (!getCurrent() || !detail?.length) return;
+    const { items, topLevelNames } = await collectDroppedItems([], Array.from(detail));
+    enqueueDropJob(items, topLevelNames, 'downloads');
+  });
+  window.addEventListener('tailremote:toast', ({ detail }) => {
+    showTransferToast(String(detail), { autoHideMs: 5000 });
+  });
+  window.addEventListener('tailremote:clipboard', () => {
+    if (getCurrent()) void clipboard.syncClipboardBeforePaste();
+  });
+
   return {
     showToast: (text, opts) =>
       showTransferToast(text, typeof opts === 'number' ? { autoHideMs: opts } : (opts || {})),

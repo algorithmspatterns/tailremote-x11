@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_host_share.h"
 #include "tr_settings.h"
 
 #include <dirent.h>
@@ -626,6 +627,7 @@ int tr_host_start(tr_host_t *host) {
         pthread_mutex_unlock(&host->mu);
     }
 
+    tr_host_share_start(host);
     host->reaper_stop = false;
     atomic_store(&host->update_stop, false);
     if (pthread_create(&host->reaper_thread, NULL, reaper_thread_main, host) == 0) {
@@ -664,6 +666,7 @@ void tr_host_stop(tr_host_t *host) {
         host->direct_http = NULL;
         host->direct_port = 0;
     }
+    tr_host_share_stop(host);
     if (host->serve_owned || host->serve_started) {
         tr_tailscale_serve_stop(host->cfg.https_port);
         host->serve_started = false;

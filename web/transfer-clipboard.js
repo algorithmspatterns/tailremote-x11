@@ -63,6 +63,27 @@ function copyTextViaExecCommand(text) {
   return ok;
 }
 
+// Only the Linux host sends a list. The other hosts send one file in the message itself.
+function offeredFiles(msg) {
+  const list = Array.isArray(msg.files) && msg.files.length ? msg.files : [msg];
+  return list.filter((file) => file?.token && file.name);
+}
+
+const DOWNLOAD_GAP_MS = 600;
+
+async function downloadFiles(files) {
+  for (let i = 0; i < files.length; i++) {
+    // A browser drops a download that starts at the same moment as the one before it.
+    if (i > 0) await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_GAP_MS));
+    const link = document.createElement('a');
+    link.href = '/api/files/download?token=' + encodeURIComponent(files[i].token);
+    link.download = files[i].name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+}
+
 export function installClipboard({
   getCurrent,
   getHostName,
@@ -706,21 +727,21 @@ export function installClipboard({
       return;
     }
     if (msg.type === 'clipboard-file' && msg.token && msg.name) {
-      const label = t('transfer.downloadLabel', { name: msg.name, size: formatBytes(msg.size) });
+      const files = offeredFiles(msg);
+      const name = files.length > 1 ? t('transfer.fileCount', { count: files.length }) : msg.name;
+      const size = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+      const label = t('transfer.downloadLabel', { name, size: formatBytes(size) });
       showTransferToast(label, {
         actionLabel: t('transfer.download'),
         onAction: () => {
-          const link = document.createElement('a');
-          link.href = '/api/files/download?token=' + encodeURIComponent(msg.token);
-          link.download = msg.name;
-          document.body.append(link);
-          link.click();
-          link.remove();
+          void downloadFiles(files);
           hideTransferToast();
         },
         autoHideMs: 12000,
       });
     }
+    // The user chose these files in the dialog on the host, so there is nothing more to ask.
+    if (msg.type === 'file-offer') void downloadFiles(offeredFiles(msg));
   }
 
   function noteRemoteClipboardAction() {

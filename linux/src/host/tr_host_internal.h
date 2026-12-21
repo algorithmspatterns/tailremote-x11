@@ -99,6 +99,7 @@ struct tr_host {
     bool direct_want_enabled;
     char direct_error[192];
     tr_transfer_t *transfer;
+    struct tr_host_share *share;
     tr_input_t *input;
     tr_ts_status_t ts;
     tr_omarchy_theme_t omarchy;

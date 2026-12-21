@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_host_share.h"
 #include "tr_settings.h"
 
 #include <arpa/inet.h>
@@ -572,7 +573,12 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/files/download") == 0) {
-        tailhttp_send_error(conn, 404, "File is no longer available.", NULL, false);
+        tr_host_handle_download(host, conn, req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/files/pick") == 0) {
+        tr_host_handle_pick(host, conn, req, is_direct_req);
         return;
     }
 
